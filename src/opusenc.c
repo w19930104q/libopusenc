@@ -143,7 +143,10 @@ int ope_comments_add_picture(OggOpusComments *comments, const char *filename, in
   if (picture_data == NULL || err != OPE_OK){
     return err;
   }
-  opeint_comment_add(&comments->comment, &comments->comment_length, "METADATA_BLOCK_PICTURE", picture_data);
+  if (opeint_comment_add(&comments->comment, &comments->comment_length, "METADATA_BLOCK_PICTURE", picture_data)) {
+    free(picture_data);
+    return OPE_ALLOC_FAIL;
+  }
   free(picture_data);
   return OPE_OK;
 }
@@ -155,7 +158,10 @@ int ope_comments_add_picture_from_memory(OggOpusComments *comments, const char *
   if (picture_data == NULL || err != OPE_OK){
     return err;
   }
-  opeint_comment_add(&comments->comment, &comments->comment_length, "METADATA_BLOCK_PICTURE", picture_data);
+  if (opeint_comment_add(&comments->comment, &comments->comment_length, "METADATA_BLOCK_PICTURE", picture_data)) {
+    free(picture_data);
+    return OPE_ALLOC_FAIL;
+  }
   free(picture_data);
   return OPE_OK;
 }
@@ -391,6 +397,18 @@ static OggOpusEnc *ope_encoder_create_callbacks_impl(const OpusEncCallbacks *cal
     if (error) *error = OPE_BAD_ARG;
     return NULL;
   }
+  if (comments == NULL) {
+    if (error) *error = OPE_BAD_ARG;
+    return NULL;
+  }
+  /* Validate the comments up-front so that a broken comment (e.g., an
+     invalid METADATA_BLOCK_PICTURE) fails here, before any output has
+     been opened or written and can no longer be rolled back. */
+  ret = opeint_comment_validate(comments->comment, comments->comment_length);
+  if (ret != OPE_OK) {
+    if (error) *error = ret;
+    return NULL;
+  }
   /* Setting the most common failure up-front. */
   if (error) *error = OPE_ALLOC_FAIL;
   if ( (enc = malloc(sizeof(*enc))) == NULL) goto fail;
@@ -517,7 +535,8 @@ int ope_encoder_deferred_init_with_mapping(OggOpusEnc *enc, int family, int stre
   return OPE_OK;
 }
 
-static void init_stream(OggOpusEnc *enc) {
+static int init_stream(OggOpusEnc *enc) {
+  int ret;
   assert(!enc->streams->stream_is_init);
   if (!enc->streams->serialno_is_set) stream_generate_serialno(enc->streams);
 
@@ -526,7 +545,7 @@ static void init_stream(OggOpusEnc *enc) {
     enc->oggp = oggp_create(enc->streams->serialno);
     if (enc->oggp == NULL) {
       enc->unrecoverable = OPE_ALLOC_FAIL;
-      return;
+      return enc->unrecoverable;
     }
     oggp_set_muxing_delay(enc->oggp, enc->max_ogg_delay);
   }
@@ -536,40 +555,63 @@ static void init_stream(OggOpusEnc *enc) {
   /* Get preskip at the last minute (when it can no longer change). */
   if (enc->global_granule_offset == -1) {
     opus_int32 tmp;
-    int ret;
     ret=opeint_encoder_ctl(&enc->st, OPUS_GET_LOOKAHEAD(&tmp));
     if (ret == OPUS_OK) enc->header.preskip = tmp;
     else enc->header.preskip = 0;
     enc->global_granule_offset = enc->header.preskip;
   }
+  /* Make sure the whole comment packet fits in the packet buffer *before*
+     anything is written, so a failure here cannot leave a partially written
+     stream behind. Growing the buffer once here guarantees the real call
+     below cannot fail. */
+  if (oggp_get_packet_buffer(enc->oggp, enc->streams->comment_length) == NULL) {
+    enc->unrecoverable = OPE_ALLOC_FAIL;
+    return enc->unrecoverable;
+  }
   /*Write header*/
   {
     int header_size;
-    int ret;
     int packet_size;
     unsigned char *p;
     header_size = opeint_opus_header_get_size(&enc->header);
     p = oggp_get_packet_buffer(enc->oggp, header_size);
+    if (p == NULL) {
+      enc->unrecoverable = OPE_ALLOC_FAIL;
+      return enc->unrecoverable;
+    }
     packet_size = opeint_opus_header_to_packet(&enc->header, p, header_size, &enc->st);
     if (enc->packet_callback) enc->packet_callback(enc->packet_callback_data, p, packet_size, 0);
-    oggp_commit_packet(enc->oggp, packet_size, 0, 0);
+    if (oggp_commit_packet(enc->oggp, packet_size, 0, 0)) {
+      enc->unrecoverable = OPE_ALLOC_FAIL;
+      return enc->unrecoverable;
+    }
     ret = oe_flush_page(enc);
     if (ret) {
       enc->unrecoverable = OPE_WRITE_FAIL;
-      return;
+      return enc->unrecoverable;
     }
     p = oggp_get_packet_buffer(enc->oggp, enc->streams->comment_length);
+    if (p == NULL) {
+      /* Cannot happen after the pre-flight allocation above, but never
+         dereference NULL if the packer changes. */
+      enc->unrecoverable = OPE_ALLOC_FAIL;
+      return enc->unrecoverable;
+    }
     memcpy(p, enc->streams->comment, enc->streams->comment_length);
     if (enc->packet_callback) enc->packet_callback(enc->packet_callback_data, p, enc->streams->comment_length, 0);
-    oggp_commit_packet(enc->oggp, enc->streams->comment_length, 0, 0);
+    if (oggp_commit_packet(enc->oggp, enc->streams->comment_length, 0, 0)) {
+      enc->unrecoverable = OPE_ALLOC_FAIL;
+      return enc->unrecoverable;
+    }
     ret = oe_flush_page(enc);
     if (ret) {
       enc->unrecoverable = OPE_WRITE_FAIL;
-      return;
+      return enc->unrecoverable;
     }
   }
   enc->streams->stream_is_init = 1;
   enc->streams->packetno = 2;
+  return OPE_OK;
 }
 
 static void shift_buffer(OggOpusEnc *enc) {
@@ -755,7 +797,10 @@ int ope_encoder_write_float(OggOpusEnc *enc, const float *pcm, int samples_per_c
   if (enc->unrecoverable) return enc->unrecoverable;
   if (enc->last_stream == NULL) return OPE_TOO_LATE;
   enc->last_stream->header_is_frozen = 1;
-  if (!enc->streams->stream_is_init) init_stream(enc);
+  if (!enc->streams->stream_is_init) {
+    int ret = init_stream(enc);
+    if (ret != OPE_OK) return ret;
+  }
   if (samples_per_channel < 0) return OPE_BAD_ARG;
   enc->write_sample += samples_per_channel;
   enc->last_stream->end_sample = enc->write_sample;
@@ -800,7 +845,10 @@ int ope_encoder_write(OggOpusEnc *enc, const opus_int16 *pcm, int samples_per_ch
   if (enc->unrecoverable) return enc->unrecoverable;
   if (enc->last_stream == NULL) return OPE_TOO_LATE;
   enc->last_stream->header_is_frozen = 1;
-  if (!enc->streams->stream_is_init) init_stream(enc);
+  if (!enc->streams->stream_is_init) {
+    int ret = init_stream(enc);
+    if (ret != OPE_OK) return ret;
+  }
   if (samples_per_channel < 0) return OPE_BAD_ARG;
   enc->write_sample += samples_per_channel;
   enc->last_stream->end_sample = enc->write_sample;
@@ -859,7 +907,10 @@ int ope_encoder_drain(OggOpusEnc *enc) {
   if (enc->unrecoverable) return enc->unrecoverable;
   /* Check if it's already been drained. */
   if (enc->streams == NULL) return OPE_TOO_LATE;
-  if (!enc->streams->stream_is_init) init_stream(enc);
+  if (!enc->streams->stream_is_init) {
+    int ret = init_stream(enc);
+    if (ret != OPE_OK) return ret;
+  }
   if (enc->re) resampler_drain = speex_resampler_get_output_latency(enc->re);
   pad_samples = MAX(LPC_PADDING, enc->global_granule_offset + enc->frame_size + resampler_drain + 1);
   shift_buffer(enc);
@@ -944,8 +995,14 @@ int ope_encoder_continue_new_file(OggOpusEnc *enc, const char *path, OggOpusComm
 /* Ends the stream and create a new file (callback-based). */
 int ope_encoder_continue_new_callbacks(OggOpusEnc *enc, void *user_data, OggOpusComments *comments) {
   EncStream *new_stream;
+  int ret;
   if (enc->unrecoverable) return enc->unrecoverable;
   if (enc->last_stream == NULL) return OPE_TOO_LATE;
+  if (comments == NULL) return OPE_BAD_ARG;
+  /* Same up-front validation as at creation time: a broken comment must
+     fail before anything of the new chained stream is written. */
+  ret = opeint_comment_validate(comments->comment, comments->comment_length);
+  if (ret != OPE_OK) return ret;
   new_stream = stream_create(comments);
   if (!new_stream) return OPE_ALLOC_FAIL;
   new_stream->user_data = user_data;

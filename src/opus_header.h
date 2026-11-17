@@ -93,6 +93,11 @@ int opeint_comment_add(char **comments, int* length, const char *tag, const char
 
 void opeint_comment_pad(char **comments, int* length, int amount);
 
+/* Validate a complete OpusTags packet (structure and any
+   METADATA_BLOCK_PICTURE entries) before it is written out.
+   Returns OPE_OK, OPE_BAD_ARG, OPE_INVALID_PICTURE or OPE_ALLOC_FAIL. */
+int opeint_comment_validate(const char *comments, int length);
+
 unsigned int get_random_uint32(void);
 
 #endif

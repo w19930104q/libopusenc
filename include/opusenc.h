@@ -269,6 +269,9 @@ OPE_EXPORT int ope_comments_add_picture_from_memory(OggOpusComments *comments, c
 /**@{*/
 
 /** Create a new OggOpus file.
+    The comments are validated before the file is opened, so an invalid
+    comment (e.g., a malformed METADATA_BLOCK_PICTURE) fails here with
+    \a error set and leaves no output behind.
     \param path       Path where to create the file
     \param comments   Comments associated with the stream
     \param rate       Input sampling rate (48 kHz is faster)
@@ -280,6 +283,9 @@ OPE_EXPORT int ope_comments_add_picture_from_memory(OggOpusComments *comments, c
 OPE_EXPORT OggOpusEnc *ope_encoder_create_file(const char *path, OggOpusComments *comments, opus_int32 rate, int channels, int family, int *error);
 
 /** Create a new OggOpus stream to be handled using callbacks.
+    The comments are validated before anything is written, so an invalid
+    comment (e.g., a malformed METADATA_BLOCK_PICTURE) fails here with
+    \a error set, before any callback is invoked.
     \param callbacks  Callback functions
     \param user_data  Pointer to be associated with the stream and passed to the callbacks
     \param comments   Comments associated with the stream
@@ -294,6 +300,8 @@ OPE_EXPORT OggOpusEnc *ope_encoder_create_callbacks(const OpusEncCallbacks *call
 
 /** Create a new OggOpus stream to be used along with ope_encoder_get_page().
   This is mostly useful for muxing with other streams.
+    The comments are validated at creation time, so an invalid comment
+    (e.g., a malformed METADATA_BLOCK_PICTURE) fails here with \a error set.
     \param comments   Comments associated with the stream
     \param rate       Input sampling rate (48 kHz is faster)
     \param channels   Number of channels
@@ -364,6 +372,7 @@ OPE_EXPORT int ope_encoder_chain_current(OggOpusEnc *enc, OggOpusComments *comme
 OPE_EXPORT int ope_encoder_continue_new_file(OggOpusEnc *enc, const char *path, OggOpusComments *comments);
 
 /** End the stream and create a new stream using the same encoder (callback-based).
+    The comments are validated before anything of the new stream is written.
     \param[in,out] enc Encoder
     \param user_data   Pointer to be associated with the new stream and passed to the callbacks
     \param comments    Comments associated with the stream

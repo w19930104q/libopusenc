@@ -30,6 +30,7 @@
 #endif
 
 #include "opus_header.h"
+#include "opusenc.h"
 #include <string.h>
 #include <stdio.h>
 
@@ -272,14 +273,18 @@ int opeint_comment_add(char **comments, int* length, const char *tag, const char
   char* p=*comments;
   int vendor_length=readint(p, 8);
   int user_comment_list_length=readint(p, 8+4+vendor_length);
-  int tag_len=(tag?strlen(tag)+1:0);
-  int val_len=strlen(val);
-  int len=(*length)+4+tag_len+val_len;
+  size_t tag_len=(tag?strlen(tag)+1:0);
+  size_t val_len=strlen(val);
+  size_t newlen=(size_t)(*length)+4+tag_len+val_len;
 
-  p=(char*)realloc(p, len);
+  /*The comment packet length has to fit in a signed 32-bit integer.
+    Reject the comment up-front instead of overflowing and writing a
+    corrupt packet that can no longer be rolled back.*/
+  if (newlen > 0x7FFFFFFF) return 1;
+  p=(char*)realloc(p, newlen);
   if (p == NULL) return 1;
 
-  writeint(p, *length, tag_len+val_len);      /* length of comment */
+  writeint(p, *length, (int)(tag_len+val_len)); /* length of comment */
   if(tag){
     memcpy(p+*length+4, tag, tag_len);        /* comment tag */
     (p+*length+4)[tag_len-1] = '=';           /* separator */
@@ -287,7 +292,7 @@ int opeint_comment_add(char **comments, int* length, const char *tag, const char
   memcpy(p+*length+4+tag_len, val, val_len);  /* comment */
   writeint(p, 8+4+vendor_length, user_comment_list_length+1);
   *comments=p;
-  *length=len;
+  *length=(int)newlen;
   return 0;
 }
 
@@ -297,6 +302,8 @@ void opeint_comment_pad(char **comments, int* length, int amount)
     int i;
     int newlen;
     char* p=*comments;
+    /*Don't let the padding computation overflow.*/
+    if (*length > 0x7FFFFFFF-amount-255) return;
     /*Make sure there is at least amount worth of padding free, and
        round up to the maximum that fits in the current ogg segments.*/
     newlen=(*length+amount+255)/255*255-1;
@@ -310,4 +317,145 @@ void opeint_comment_pad(char **comments, int* length, int amount)
 
 #undef readint
 #undef writeint
+
+/*The routines below validate a complete OpusTags packet *before* any of it
+  is written to the output, so that a broken comment (in particular a broken
+  METADATA_BLOCK_PICTURE) fails while there is still nothing to roll back.*/
+
+static opus_uint32 opeint_read_u32_le(const char *buf)
+{
+  return ((opus_uint32)(unsigned char)buf[0])
+       | ((opus_uint32)(unsigned char)buf[1]<<8)
+       | ((opus_uint32)(unsigned char)buf[2]<<16)
+       | ((opus_uint32)(unsigned char)buf[3]<<24);
+}
+
+static opus_uint32 opeint_read_u32_be(const char *buf)
+{
+  return ((opus_uint32)(unsigned char)buf[0]<<24)
+       | ((opus_uint32)(unsigned char)buf[1]<<16)
+       | ((opus_uint32)(unsigned char)buf[2]<<8)
+       | ((opus_uint32)(unsigned char)buf[3]);
+}
+
+static int opeint_base64_value(int c)
+{
+  if (c>='A'&&c<='Z') return c-'A';
+  if (c>='a'&&c<='z') return c-'a'+26;
+  if (c>='0'&&c<='9') return c-'0'+52;
+  if (c=='+') return 62;
+  if (c=='/') return 63;
+  return -1;
+}
+
+/*Case-insensitive comparison limited to ASCII, matching the rules for
+  Vorbis comment field names.*/
+static int opeint_key_matches(const char *entry, const char *key, int key_len)
+{
+  int i;
+  for(i=0;i<key_len;i++){
+    int a=entry[i];
+    int b=key[i];
+    if(a>='a'&&a<='z')a-='a'-'A';
+    if(b>='a'&&b<='z')b-='a'-'A';
+    if(a!=b)return 0;
+  }
+  return 1;
+}
+
+/*Validate a base64-encoded METADATA_BLOCK_PICTURE payload, including the
+  internal consistency of the decoded FLAC picture block. Decoding is done
+  into a temporary buffer so nothing is emitted on failure.*/
+static int opeint_validate_picture_data(const char *data, int length)
+{
+  unsigned char *dec;
+  size_t decoded_len;
+  size_t pos;
+  size_t mime_len;
+  size_t desc_len;
+  size_t data_len;
+  int pad;
+  int i;
+  if (length<=0||(length&3)!=0) return OPE_INVALID_PICTURE;
+  /*Padding is only allowed at the very end, and at most two characters.*/
+  pad=0;
+  if (data[length-1]=='=') pad++;
+  if (pad&&data[length-2]=='=') pad++;
+  for(i=0;i<length-pad;i++){
+    if (opeint_base64_value(data[i])<0) return OPE_INVALID_PICTURE;
+  }
+  for(i=length-pad;i<length;i++){
+    if (data[i]!='=') return OPE_INVALID_PICTURE;
+  }
+  decoded_len=(size_t)(length>>2)*3-pad;
+  /*A FLAC picture block has 32 bytes of fixed-size fields at a minimum.*/
+  if (decoded_len<32) return OPE_INVALID_PICTURE;
+  dec=(unsigned char *)malloc(decoded_len);
+  if (dec==NULL) return OPE_ALLOC_FAIL;
+  {
+    size_t out;
+    out=0;
+    for(i=0;i<length;i+=4){
+      int v0=opeint_base64_value(data[i]);
+      int v1=opeint_base64_value(data[i+1]);
+      int v2=i+2<length-pad?opeint_base64_value(data[i+2]):0;
+      int v3=i+3<length-pad?opeint_base64_value(data[i+3]):0;
+      dec[out++]=(unsigned char)(v0<<2|v1>>4);
+      if (i+2<length-pad) dec[out++]=(unsigned char)(v1<<4|v2>>2);
+      if (i+3<length-pad) dec[out++]=(unsigned char)(v2<<6|v3);
+    }
+  }
+  /*Check that the variable-length fields of the picture block add up to
+    exactly the decoded size.*/
+  mime_len=opeint_read_u32_be((char *)dec+4);
+  pos=8+mime_len;
+  if (pos>decoded_len-4) goto invalid;
+  desc_len=opeint_read_u32_be((char *)dec+pos);
+  pos+=4+desc_len;
+  if (pos>decoded_len-20) goto invalid;
+  data_len=opeint_read_u32_be((char *)dec+pos+16);
+  pos+=20;
+  if (data_len!=decoded_len-pos) goto invalid;
+  free(dec);
+  return OPE_OK;
+invalid:
+  free(dec);
+  return OPE_INVALID_PICTURE;
+}
+
+int opeint_comment_validate(const char *comments, int length)
+{
+  opus_uint32 vendor_length;
+  opus_uint32 count;
+  opus_uint32 i;
+  size_t pos;
+  if (comments==NULL||length<16) return OPE_BAD_ARG;
+  if (memcmp(comments,"OpusTags",8)!=0) return OPE_BAD_ARG;
+  vendor_length=opeint_read_u32_le(comments+8);
+  pos=12;
+  if ((size_t)vendor_length>(size_t)length-pos-4) return OPE_BAD_ARG;
+  pos+=vendor_length;
+  count=opeint_read_u32_le(comments+pos);
+  pos+=4;
+  for(i=0;i<count;i++){
+    opus_uint32 entry_len;
+    const char *entry;
+    if ((size_t)length-pos<4) return OPE_BAD_ARG;
+    entry_len=opeint_read_u32_le(comments+pos);
+    if ((size_t)entry_len>(size_t)length-pos-4) return OPE_BAD_ARG;
+    entry=comments+pos+4;
+    /*A METADATA_BLOCK_PICTURE comment must hold a valid base64-encoded
+      picture block; catch broken ones now rather than after the output
+      has been opened and partially written.*/
+    if (entry_len>=23&&opeint_key_matches(entry,"METADATA_BLOCK_PICTURE",22)
+     &&entry[22]=='='){
+      int ret;
+      ret=opeint_validate_picture_data(entry+23,(int)entry_len-23);
+      if (ret!=OPE_OK) return ret;
+    }
+    pos+=4+entry_len;
+  }
+  if (pos!=(size_t)length) return OPE_BAD_ARG;
+  return OPE_OK;
+}
 

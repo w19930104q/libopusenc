@@ -37,6 +37,11 @@ endif
 examples_opusenc_example_SOURCES = examples/opusenc_example.c
 examples_opusenc_example_LDADD = libopusenc.la
 
+check_PROGRAMS = tests/test_comments
+TESTS = tests/test_comments
+tests_test_comments_SOURCES = tests/test_comments.c
+tests_test_comments_LDADD = libopusenc.la $(DEPS_LIBS) $(lrintf_lib)
+
 pkgconfigdir = $(libdir)/pkgconfig
 pkgconfig_DATA = libopusenc.pc
 
