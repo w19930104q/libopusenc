@@ -432,5 +432,12 @@ int oggp_chain(oggpacker *oggp, oggp_int32 serialno) {
   oggp->last_granule = 0;
   oggp->is_eos = 0;
   oggp->pageno = 0;
+  /* All pages from the old chain have been retrieved; reset the
+     buffer baseline so the new chain's muxing-delay anchor and
+     granule tracking start from a consistent zero point. */
+  oggp->buf_fill = 0;
+  oggp->buf_begin = 0;
+  oggp->lacing_fill = 0;
+  oggp->lacing_begin = 0;
   return 0;
 }
