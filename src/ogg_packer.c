@@ -122,6 +122,7 @@ static void ogg_page_checksum_set(unsigned char *page, oggp_int32 len){
 
 typedef struct {
   oggp_uint64 granulepos;
+  oggp_int32 serialno;
   size_t buf_pos;
   size_t buf_size;
   size_t lacing_pos;
@@ -331,6 +332,7 @@ int oggp_flush_page(oggpacker *oggp) {
     }
     p = &oggp->pages[oggp->pages_fill++];
     p->granulepos = oggp->curr_granule;
+    p->serialno = oggp->serialno;
 
     p->lacing_pos = oggp->lacing_begin;
     p->lacing_size = nb_lacing;
@@ -396,7 +398,7 @@ int oggp_get_next_page(oggpacker *oggp, unsigned char **page, oggp_int32 *bytes)
 
   /* 32 bits of stream serial number */
   {
-    oggp_int32 serialno=oggp->serialno;
+    oggp_int32 serialno=p->serialno;
     for(i=14;i<18;i++){
       ptr[i]=(unsigned char)(serialno&0xff);
       serialno>>=8;

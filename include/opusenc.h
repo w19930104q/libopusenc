@@ -223,6 +223,12 @@ OPE_EXPORT OggOpusComments *ope_comments_copy(OggOpusComments *comments);
     \param comments Comments object to destroy*/
 OPE_EXPORT void ope_comments_destroy(OggOpusComments *comments);
 
+/** Chain a comments object to the end of another comments chain.
+    \param head Head of the comments chain (may be NULL)
+    \param tail Comments object to append (may be NULL)
+    \return Head of the chain */
+OPE_EXPORT OggOpusComments *ope_comments_chain(OggOpusComments *head, OggOpusComments *tail);
+
 /** Add a comment.
     \param[in,out] comments Where to add the comments
     \param         tag      Tag for the comment (must not contain = char)

@@ -78,6 +78,7 @@ struct OggOpusComments {
   char *comment;
   int comment_length;
   int seen_file_icons;
+  struct OggOpusComments *next;
 };
 
 /* Create a new comments object. The vendor string is optional. */
@@ -91,6 +92,7 @@ OggOpusComments *ope_comments_create(void) {
   snprintf(vendor_str, sizeof(vendor_str), "%s, %s %s", libopus_str, PACKAGE_NAME, PACKAGE_VERSION);
   opeint_comment_init(&c->comment, &c->comment_length, vendor_str);
   c->seen_file_icons = 0;
+  c->next = NULL;
   if (c->comment == NULL) {
     free(c);
     return NULL;
@@ -101,24 +103,49 @@ OggOpusComments *ope_comments_create(void) {
 
 /* Create a deep copy of a comments object. */
 OggOpusComments *ope_comments_copy(OggOpusComments *comments) {
-  OggOpusComments *c;
-  c = malloc(sizeof(*c));
-  if (c == NULL) return NULL;
-  memcpy(c, comments, sizeof(*c));
-  c->comment = malloc(comments->comment_length);
-  if (c->comment == NULL) {
-    free(c);
-    return NULL;
-  } else {
+  OggOpusComments *head = NULL;
+  OggOpusComments **tail = &head;
+  while (comments != NULL) {
+    OggOpusComments *c;
+    c = malloc(sizeof(*c));
+    if (c == NULL) goto fail;
+    memcpy(c, comments, sizeof(*c));
+    c->next = NULL;
+    c->comment = malloc(comments->comment_length);
+    if (c->comment == NULL) {
+      free(c);
+      goto fail;
+    }
     memcpy(c->comment, comments->comment, comments->comment_length);
-    return c;
+    *tail = c;
+    tail = &c->next;
+    comments = comments->next;
   }
+  return head;
+fail:
+  if (head) ope_comments_destroy(head);
+  return NULL;
 }
 
 /* Destroys a comments object. */
 void ope_comments_destroy(OggOpusComments *comments){
-  free(comments->comment);
-  free(comments);
+  while (comments != NULL) {
+    OggOpusComments *tmp = comments;
+    comments = comments->next;
+    free(tmp->comment);
+    free(tmp);
+  }
+}
+
+/* Chain a comments object to the end of another comments chain.
+   The chain's head is returned (the first argument). */
+OggOpusComments *ope_comments_chain(OggOpusComments *head, OggOpusComments *tail) {
+  OggOpusComments *c;
+  if (head == NULL) return tail;
+  c = head;
+  while (c->next != NULL) c = c->next;
+  c->next = tail;
+  return head;
 }
 
 /* Add a comment. */
