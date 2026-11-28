@@ -269,6 +269,7 @@ struct OggOpusEnc {
   float *lpc_buffer;
   unsigned char *chaining_keyframe;
   int chaining_keyframe_length;
+  int page_consumed;
   OpusEncCallbacks callbacks;
   ope_packet_func packet_callback;
   void *packet_callback_data;
@@ -283,8 +284,13 @@ static int output_pages(OggOpusEnc *enc) {
   int len;
   while (oggp_get_next_page(enc->oggp, &page, &len)) {
     int ret = enc->callbacks.write(enc->streams->user_data, page, len);
-    if (ret) return ret;
+    if (ret) {
+      enc->page_consumed = 0;
+      return ret;
+    }
+    oggp_page_consumed(enc->oggp);
   }
+  enc->page_consumed = 0;
   return 0;
 }
 static int oe_flush_page(OggOpusEnc *enc) {
@@ -457,6 +463,7 @@ static OggOpusEnc *ope_encoder_create_callbacks_impl(const OpusEncCallbacks *cal
   } else {
     enc->pull_api = 1;
   }
+  enc->page_consumed = 0;
   enc->streams->user_data = user_data;
   enc->streams->end_sample = 0;
   if (error) *error = OPE_OK;
@@ -846,8 +853,13 @@ int ope_encoder_get_page(OggOpusEnc *enc, unsigned char **page, opus_int32 *len,
   if (enc->unrecoverable) return enc->unrecoverable;
   if (!enc->pull_api || enc->oggp == NULL) return 0;
   else {
+    if (enc->page_consumed) oggp_page_consumed(enc->oggp);
     if (flush) oggp_flush_page(enc->oggp);
-    return oggp_get_next_page(enc->oggp, page, len);
+    {
+      int ret = oggp_get_next_page(enc->oggp, page, len);
+      enc->page_consumed = ret ? 1 : 0;
+      return ret;
+    }
   }
 }
 

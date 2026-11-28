@@ -67,6 +67,11 @@ int oggp_flush_page(oggpacker *oggp);
     invalidated on the next call to oggp_get_next_page() or oggp_commit_packet(). */
 int oggp_get_next_page(oggpacker *oggp, unsigned char **page, oggp_int32 *bytes);
 
+/** Marks the page most recently returned by oggp_get_next_page() as consumed.
+    This removes it from the internal queue.  Must be called after the caller
+    has successfully written or otherwise processed the page. */
+void oggp_page_consumed(oggpacker *oggp);
+
 /** Creates a new (chained) stream. This closes all outstanding pages. These
     pages remain available with oggp_get_next_page(). */
 int oggp_chain(oggpacker *oggp, oggp_int32 serialno);

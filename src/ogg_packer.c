@@ -418,9 +418,15 @@ int oggp_get_next_page(oggpacker *oggp, unsigned char **page, oggp_int32 *bytes)
 
   *page = ptr;
   *bytes = len;
+  return 1;
+}
+
+/** Marks the page most recently returned by oggp_get_next_page() as consumed.
+    This removes it from the internal queue. */
+void oggp_page_consumed(oggpacker *oggp) {
+  if (oggp->pages_fill == 0) return;
   oggp->pages_fill--;
   memmove(&oggp->pages[0], &oggp->pages[1], oggp->pages_fill*sizeof(oggp_page));
-  return 1;
 }
 
 /** Creates a new (chained) stream. This closes all outstanding pages. These
